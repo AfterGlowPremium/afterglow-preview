@@ -55,3 +55,16 @@ test('build id is d28zzj', () => {
   assert.match(read('version.json'), /d28zzj/);
   assert.match(read('index.html'), /AG_BUILD = "d28zzj"/);
 });
+
+test('hero movie cannot swallow taps and the map uses pan touch-action', () => {
+  const css = read('styles.css');
+  assert.match(css, /\.hero-movie[\s,].*pointer-events:\s*none/);
+  assert.match(css, /#map\{[^}]*touch-action:\s*pan-x pan-y/);
+});
+
+test('Photoreal caps DPR and canvas size on iOS', () => {
+  const pr = read('photoreal.js');
+  assert.match(pr, /isiOS/);
+  assert.match(pr, /maxW = isiOS \? 960/);
+  assert.match(pr, /dprCap = Math\.min\(P\.dprCap \|\| 2, isiOS \? 1\.25 : 2\)/);
+});

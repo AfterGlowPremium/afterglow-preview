@@ -165,7 +165,8 @@
   function blitGL(dst, src) {
     const got = as2D(dst); if (!got || !got.ctx) return false;
     const c = got.canvas, x = got.ctx, W = c.clientWidth || src.width || 600, H = c.clientHeight || src.height || 340;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const isiOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    const dpr = Math.min(window.devicePixelRatio || 1, isiOS ? 1.25 : 2);
     if (c.width !== Math.round(W * dpr) || c.height !== Math.round(H * dpr)) { c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); }
     x.setTransform(dpr, 0, 0, dpr, 0, 0); x.clearRect(0, 0, W, H); x.drawImage(src, 0, 0, W, H); return true;
   }

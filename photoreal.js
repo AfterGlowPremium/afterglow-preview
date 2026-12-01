@@ -1357,9 +1357,12 @@ void main(){
     if (!st || !st.gl || st.gl.isContextLost()) { if (canvas) canvas._pr = undefined; return false; }
     const { gl, pr, U } = st;
     try {
-    const dpr = P.w ? 1 : Math.min(window.devicePixelRatio || 1, P.dprCap || 2), sc = P.lq ? 0.42 : (P.scale || 1);
+    const isiOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    const dprCap = Math.min(P.dprCap || 2, isiOS ? 1.25 : 2);
+    const dpr = P.w ? 1 : Math.min(window.devicePixelRatio || 1, dprCap), sc = P.lq ? 0.42 : (P.scale || 1);
     const W = P.w || canvas.clientWidth || 600, H = P.h || canvas.clientHeight || 340;
-    const w = Math.max(64, Math.round(W * dpr * sc)), h = Math.max(48, Math.round(H * dpr * sc));
+    let w = Math.max(64, Math.round(W * dpr * sc)), h = Math.max(48, Math.round(H * dpr * sc));
+    { const maxW = isiOS ? 960 : 2048, maxH = isiOS ? 640 : 2048, s = Math.min(1, maxW / w, maxH / h); if (s < 1) { w = Math.max(64, Math.round(w * s)); h = Math.max(48, Math.round(h * s)); } }   // d28zzj: cap DPR and pixel size on iOS so a 3x phone does not lose the WebGL context
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
     gl.viewport(0, 0, w, h); gl.useProgram(pr); if (U.uFast) gl.uniform1f(U.uFast, P.fast ? 1 : 0); if (U.uGray) gl.uniform1f(U.uGray, clamp(P.gray || 0)); if (U.uGlow) { gl.uniform1f(U.uGlow, P.glow != null ? P.glow : 1); gl.uniform1f(U.uUnder, P.under || 0); gl.uniform1f(U.uTops, P.tops || 0); }
     const d2r = Math.PI / 180, e = P.elev * d2r, ea = (P.elev + refr(P.elev)) * d2r, az = (P.sunAzOff || 0) * d2r;
