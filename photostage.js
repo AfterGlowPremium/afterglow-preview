@@ -149,11 +149,40 @@
     return P;
   }
 
+  // d28zzj: a canvas can only have one context. Binding WebGL to the visible #pv canvas meant that
+  // after CONTEXT_LOST_WEBGL, getContext("2d") returned null, Preview.draw threw, and the sky went blank
+  // (sometimes taking the rest of the page with it). WebGL now draws offscreen and is copied onto a 2D canvas.
+  function as2D(canvas) {
+    if (!canvas) return null;
+    try { const x = canvas.getContext("2d"); if (x) return { canvas, ctx: x }; } catch (e) {}
+    const neu = document.createElement("canvas");
+    neu.id = canvas.id; neu.className = canvas.className;
+    if (canvas.hasAttribute("style")) neu.setAttribute("style", canvas.getAttribute("style"));
+    neu.width = canvas.width; neu.height = canvas.height;
+    if (canvas.parentNode) canvas.parentNode.replaceChild(neu, canvas);
+    try { const x = neu.getContext("2d"); return x ? { canvas: neu, ctx: x } : null; } catch (e) { return null; }
+  }
+  function blitGL(dst, src) {
+    const got = as2D(dst); if (!got || !got.ctx) return false;
+    const c = got.canvas, x = got.ctx, W = c.clientWidth || src.width || 600, H = c.clientHeight || src.height || 340;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (c.width !== Math.round(W * dpr) || c.height !== Math.round(H * dpr)) { c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); }
+    x.setTransform(dpr, 0, 0, dpr, 0, 0); x.clearRect(0, 0, W, H); x.drawImage(src, 0, 0, W, H); return true;
+  }
   function draw(canvas, spot, ev, t, opt = {}) {
+    try {
     const lit = g.Preview.state ? g.Preview.state(spot, ev, t) : null;
-    const P = params(spot, ev, t, opt); { const q = new URLSearchParams(location.search), ws = q.get("wind"); if (ws != null && !/surf/.test(q.get("demo") || "") && g.Model && Model.seaState && spot.water !== false) { const W = Model.seaState({ wind: +ws, gust: +ws * 1.4 }); P.chop = W.chop; P.caps = W.caps; } }   /* d28zc: ?wind=14 test override */ { const pq = new URLSearchParams(location.search).get("P"); if (pq) for (const kv of pq.split(",")) { const [k, v] = kv.split(":"); if (k.startsWith("g.")) { P.ground = Object.assign({}, P.ground, { [k.slice(2)]: +v }); continue; } P[k] = v === "null" ? null : +v; } } g.PhotoStage && (g.PhotoStage.last = P);
-    if (live() && g.Photoreal.render(canvas, P)) { g.PhotoStage && (g.PhotoStage.mode = "live"); return Object.assign({ mode: "live" }, lit); } g.PhotoStage && (g.PhotoStage.mode = "canvas");
-    const o = g.Preview.draw(canvas, spot, ev, t); o.mode = "canvas"; return o;
+    const P = params(spot, ev, t, opt); { const q = new URLSearchParams(location.search), ws = q.get("wind"); if (ws != null && !/surf/.test(q.get("demo") || "") && g.Model && Model.seaState && spot.water !== false) { const W = Model.seaState({ wind: +ws, gust: +ws * 1.4 }); P.chop = W.chop; P.caps = W.caps; } }   /* d28zc: ?wind=14 test override */ { const pq = new URLSearchParams(location.search).get("P"); if (pq) for (const kv of pq.split(",")) { const [k, v] = kv.split(":"); if (k.startsWith("g.")) { P.ground = Object.assign({}, P.ground, { [k.slice(2)]: +v }); continue; } P[k] = v === "null" ? null : +v; } } ["w","h","fast","lq","scale","dprCap","expo"].forEach(k => { if (opt[k] != null) P[k] = opt[k]; }); g.PhotoStage && (g.PhotoStage.last = P);
+    if (live()) {
+      try {
+        const off = canvas._glOff || (canvas._glOff = document.createElement("canvas"));
+        if (g.Photoreal.render(off, P) && blitGL(canvas, off)) { g.PhotoStage && (g.PhotoStage.mode = "live"); return Object.assign({ mode: "live" }, lit); }
+      } catch (e) { console.warn("Photoreal render failed, using 2D sky", e); if (g.Photoreal) g.Photoreal.dead = true; }
+    }
+    g.PhotoStage && (g.PhotoStage.mode = "canvas");
+    const target = as2D(canvas);
+    const o = g.Preview.draw((target && target.canvas) || canvas, spot, ev, t); if (o) o.mode = "canvas"; return o || { mode: "canvas" };
+    } catch (e) { console.warn("PhotoStage.draw", e); return { mode: "canvas" }; }
   }
 
   // ---------- AI photo-finish keyframes ----------

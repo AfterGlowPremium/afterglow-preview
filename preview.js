@@ -105,7 +105,7 @@
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const W = canvas.clientWidth || 600, H = canvas.clientHeight || 340;
     if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) { canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr); }
-    const ctx = canvas.getContext("2d"); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const ctx = canvas.getContext("2d"); if (!ctx) { console.warn("Preview.draw: no 2D context"); return { mode: "canvas" }; } ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     if (!canvas._g || canvas._g.key !== spot.id + ev.tSet + W + "x" + H) canvas._g = geometry(W, H, spot, ev);
     const G = canvas._g, s = ev.s;
     const elev = sunPos(t, spot.lat, spot.lng).elev;

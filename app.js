@@ -106,8 +106,10 @@
   // Now evict in order: other versions -> other mode -> marine -> everything but base; keep the key being written.
   const lsSet = (k, v) => { const s = JSON.stringify(v), put = () => { localStorage.setItem(k, s); return true; };
     try { return put(); } catch (e) {}
-    const other = RISE ? "sunset" : "sunrise", keys = () => Object.keys(localStorage).filter(x => x.startsWith("afterglow-v") && x !== k);
-    for (const drop of [x => !x.startsWith("afterglow-v15-"), x => x.endsWith("-" + other), x => x.includes("-marine-"), x => x !== "afterglow-v15-base", () => true]) {
+    // d28zzj: also evict ag_frz: snapshots (they are not afterglow-v* and were filling iOS Safari's ~5 MB quota)
+    const other = RISE ? "sunset" : "sunrise", keys = () => Object.keys(localStorage).filter(x => (x.startsWith("afterglow-v") || x.startsWith("ag_frz:")) && x !== k);
+    const dropFrz = x => x.startsWith("ag_frz:");
+    for (const drop of [dropFrz, x => !x.startsWith("afterglow-v15-"), x => x.endsWith("-" + other), x => x.includes("-marine-"), x => x !== "afterglow-v15-base", () => true]) {
       try { keys().filter(drop).forEach(x => localStorage.removeItem(x)); return put(); } catch (e) {}
     }
     return false; };
@@ -337,13 +339,16 @@
   }
 
   // ---------- Map ----------
-  const map = window.__agMap = L.map("map", { zoomControl: false, attributionControl: true, minZoom: 4 }).setView([34.5, -77.5], 5);
+  const map = window.__agMap = L.map("map", { zoomControl: false, attributionControl: true, minZoom: 4, tap: false }).setView([34.5, -77.5], 5);
+  // d28zzj: Leaflet 1.9.4 can keep a drag alive if iOS 26/27 drops touchend/touchcancel (taps then die). Disable the old tap simulator and reset an in-flight drag.
+  const resetDrag = () => { try { if (map.dragging && map.dragging.enabled()) { map.dragging.disable(); map.dragging.enable(); } } catch (e) {} };
+  document.addEventListener("touchcancel", resetDrag, true);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) resetDrag(); });
   { const mc = document.getElementById("map"); map.on("movestart zoomstart", () => mc.classList.add("moving")); map.on("moveend zoomend", () => mc.classList.remove("moving")); }   // d14: pause pin animations while panning
   L.control.zoom({ position: "bottomright" }).addTo(map);
-  L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}", { attribution: "Tiles © Esri — Esri, HERE, Garmin, © OpenStreetMap contributors", maxZoom: 16, updateWhenZooming: false, keepBuffer: 1 }).addTo(map);   // FREEZE TEST 2 2026-11-24 (Preview only): tile buffer 3 -> 1
+  L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}", { attribution: "Tiles © Esri — Esri, HERE, Garmin, © OpenStreetMap contributors", maxZoom: 16, updateWhenZooming: false, keepBuffer: 3 }).addTo(map);
   map.createPane("labels"); map.getPane("labels").style.zIndex = 450; map.getPane("labels").style.pointerEvents = "none";
-  // FREEZE TEST 2 2026-11-24 (Preview only): second (labels) tile layer NOT loaded — one tile layer only
-  // L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}", { pane: "labels", maxZoom: 16, updateWhenZooming: false, keepBuffer: 3 }).addTo(map);
+  L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}", { pane: "labels", maxZoom: 16, updateWhenZooming: false, keepBuffer: 3 }).addTo(map);
   const overlays = {
     vis: L.tileLayer(Sat.tileUrl("vis"), { opacity: 0.7, attribution: "GOES-East via Iowa Env. Mesonet", maxNativeZoom: 8, updateWhenZooming: false }),
     cirrus: L.tileLayer(Sat.tileUrl("cirrus"), { opacity: 0.7, attribution: "GOES-East via Iowa Env. Mesonet", maxNativeZoom: 8, updateWhenZooming: false }),
@@ -379,10 +384,6 @@
   const markers = {};
   window.__agRender = () => renderMarkers();
   function renderMarkers() {
-    // FREEZE TEST 3 2026-11-24 (Preview only, Sean): NO map pins at all — test if the ~92 pin DOM nodes / their
-    // refresh cycle are what locks the map on iPhone since iOS 27.2.1 (tests 1-2: hero loop off + single tile
-    // layer still locked, and test 2 locked at the moment of trying to select). List below the map still works.
-    return;
     // 95+ pins pulse; ?demo=hot shows the pulse on the top 3 spots (pin label forced to ≥ 96 for the demo only — scores elsewhere untouched)
     const hotDemo = /[?&]demo=hot\b/.test(location.search) ? new Set(state.results.slice().sort((a, b) => b.ev.score - a.ev.score).slice(0, 3).map(x => x.spot.id)) : null;
     state.results.forEach(r => {
@@ -452,10 +453,7 @@
       <div class="ring" style="--p:${b.ev.score};--c:${lb.c}"><b>${b.ev.score}</b><i>${lb.t}</i></div></div>
       <div class="hero-why">${b.ev.reasons[0]} Best minute ~${fmtTime(b.ev.timing.peak, b.tz)}.</div><div class="conf ${conf.c}">${conf.t}</div>`;
     $("#hero").onclick = () => openDetail(b.spot.id);
-    // FREEZE TEST 2026-11-24 (Preview only, Sean): hero movie loop disabled — one static frame instead.
-    // Diagnosis: since the iOS update the continuous WebGL hero loop saturates the main thread on iPhone
-    // (native scrollers like the day strip still move, but map pan and button taps, which need JS, die).
-    try { const cv = document.getElementById("hero-cv"); if (cv && window.Preview) { const W = Math.max(64, cv.clientWidth || 360), H = Math.max(40, cv.clientHeight || 200); cv.width = W; cv.height = H; const tmp = document.createElement("canvas"); tmp.width = W; tmp.height = H; Preview.draw(tmp, b.spot, b.ev, b.ev.timing.peak); cv.getContext("2d").drawImage(tmp, 0, 0, W, H); const el = document.getElementById("hero-t"); if (el) el.textContent = fmtTime(b.ev.timing.peak, b.tz); } } catch (e) {}
+    heroMovie(b);
   }
   // d26n: hero "movie" — the top spot's forecast scene playing golden hour → afterglow (sunrise: blue hour → golden), looped, ~12 fps,
   // low resolution; starts after the forecast is ready, pauses off-screen, in a hidden tab or while a spot is open.
@@ -465,16 +463,25 @@
   // renderer is destroyed when a spot opens and rebuilt ~300 ms after it closes; black output is detected and retried 3x, then a 2D sky fallback.
   function hmDrop() { if (HM.off) { relGL(HM.off); HM.off = null; } }
   function heroMovie(b) {
-    HM.b = b; const cv = document.getElementById("hero-cv"); if (!cv || !window.PhotoStage) return; HM.fails = 0; HM.twoD = false; hmDrop();
+    HM.b = b; const cv = document.getElementById("hero-cv"); if (!cv || !window.PhotoStage) return; HM.fails = 0; HM.twoD = true; hmDrop();   // d28zzj: map-page hero stays on the 2D renderer — WebGL+readPixels on this loop froze taps (Nov 23 profile: meter 99.7s/100s). Detail view is still photoreal.
     if (HM.io) { HM.io.disconnect(); HM.io = null; } HM.paused = false;
+    if (HM.halted) {   // d28zzj: a prior tap or slow frame already stopped the loop — do not restart it when update() re-renders the hero
+      try { const W = Math.max(64, cv.clientWidth || 360), H = Math.max(40, cv.clientHeight || 200); cv.width = W; cv.height = H; const tmp = document.createElement("canvas"); tmp.width = W; tmp.height = H; Preview.draw(tmp, b.spot, b.ev, b.ev.timing.peak); cv.getContext("2d").drawImage(tmp, 0, 0, W, H); const el = document.getElementById("hero-t"); if (el) el.textContent = fmtTime(b.ev.timing.peak, b.tz); } catch (e) {}
+      return; }
+    HM.stopped = false; HM.expo = null;
     const T = b.ev.timing, a0 = RISE ? (T.civilEnd || T.sunset - 1800) : (T.golden || T.sunset - 2700), a1 = RISE ? (T.golden || T.sunset + 2700) : (T.civilEnd || T.glowEnd || T.sunset + 1800);
     const t0 = Math.min(a0, a1), t1 = Math.max(a0, a1), DUR = 14000; let last = 0, n = 0; const start = performance.now();
-    const fr = now => { HM.raf = 0; if (HM.b !== b || !document.body.contains(cv)) return;
+    const stopHero = () => { HM.stopped = true; HM.halted = true; if (HM.raf) { cancelAnimationFrame(HM.raf); HM.raf = 0; } hmDrop(); };
+    if (!HM.arm) { HM.arm = 1; const halt = () => { if (!HM.stopped) stopHero(); };
+      document.addEventListener("pointerdown", halt, { capture: true, passive: true });
+      document.addEventListener("touchstart", halt, { capture: true, passive: true }); }
+    const fr = now => { HM.raf = 0; if (HM.stopped || HM.b !== b || !document.body.contains(cv)) return;
       if (document.body.classList.contains("detail-open")) { hmDrop(); return; }
       if (document.hidden || HM.paused) return;
       HM.raf = requestAnimationFrame(fr); if (now - last < 80) return;
       { const r = cv.getBoundingClientRect(); if (r.bottom < 0 || r.top > innerHeight || !r.width) { hmDrop(); return; } }   // off-screen: keep ticking cheaply, no drawing
       last = now;
+      const tDraw = performance.now();
       const f = ((now - start) % DUR) / DUR, tt = t0 + (t1 - t0) * f, dpr = Math.min(1.5, window.devicePixelRatio || 1), W = Math.max(64, Math.round(cv.clientWidth * dpr)), H = Math.max(40, Math.round(cv.clientHeight * dpr));
       if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
       const c2 = cv.getContext("2d");
@@ -482,15 +489,20 @@
         if (HM.twoD || !PhotoStage.live()) { const tmp = HM.tmp || (HM.tmp = document.createElement("canvas")); tmp.width = W; tmp.height = H; Preview.draw(tmp, b.spot, b.ev, tt); c2.drawImage(tmp, 0, 0, W, H); }
         else {
           if (!HM.off) { HM.off = document.createElement("canvas"); }
-          const off = HM.off; PhotoStage.draw(off, b.spot, b.ev, tt, { w: Math.round(W / 1.6), h: Math.round(H / 1.6), fast: 1 });
+          const off = HM.off, opt = { w: Math.round(W / 1.6), h: Math.round(H / 1.6), fast: 1, lq: 1 };
+          if (HM.expo == null) { const elev = (window.Model && Model.sunPos) ? Model.sunPos(tt, b.spot.lat, b.spot.lng).elev : 0; HM.expo = (window.Photoreal && Photoreal.autoExpo) ? Photoreal.autoExpo({ elev }) : 0.4; }
+          opt.expo = HM.expo;   // d28zzj: never call meter()/readPixels on the hero loop — that blocked taps
+          PhotoStage.draw(off, b.spot, b.ev, tt, opt);
           const g = off._pr && off._pr.gl; if (!g || g.isContextLost()) throw new Error("ctx");
           c2.drawImage(off, 0, 0, W, H);
-          if (++n % 25 === 1) { const d = c2.getImageData(W >> 1, H >> 2, 4, 4).data; let s = 0; for (let i = 0; i < d.length; i += 4) s += d[i] + d[i + 1] + d[i + 2]; if (s / 48 < 4) throw new Error("black"); else HM.fails = 0; }
+          if (n++ === 0) { const d = c2.getImageData(W >> 1, H >> 2, 4, 4).data; let s = 0; for (let i = 0; i < d.length; i += 4) s += d[i] + d[i + 1] + d[i + 2]; if (s / 48 < 4) throw new Error("black"); else HM.fails = 0; }
         }
       } catch (e) { hmDrop(); if (++HM.fails >= 3) HM.twoD = true; }
-      const el = document.getElementById("hero-t"); if (el) el.textContent = fmtTime(tt, b.tz); };
-    const go = () => { if (!HM.raf) HM.raf = requestAnimationFrame(fr); };
-    HM.go = go; setTimeout(go, 600); clearInterval(HM.wd); HM.wd = setInterval(go, 1500);   // watchdog: restart the loop if anything stopped it
+      const el = document.getElementById("hero-t"); if (el) el.textContent = fmtTime(tt, b.tz);
+      if (performance.now() - tDraw > 200) stopHero();   // d28zzj: a slow frame means the phone can't keep up — leave the last still and give taps back
+    };
+    const go = () => { if (HM.stopped) return; if (!HM.raf) HM.raf = requestAnimationFrame(fr); };
+    HM.go = go; setTimeout(go, 600); clearInterval(HM.wd); HM.wd = setInterval(go, 1500);   // watchdog: restart the loop if anything stopped it (not after a user tap / slow frame)
   }
   function relGL(c) { try { const g = c && c._pr && c._pr.gl; const x = g && g.getExtension("WEBGL_lose_context"); if (x && !g.isContextLost()) x.loseContext(); } catch (e) {} }
   window.__agRelGL = relGL; window.__agHM = HM;

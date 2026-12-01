@@ -530,7 +530,10 @@
     if (nowS() < lockT) return ev;
     try { const st = localStorage.getItem(key); if (st) { const f = JSON.parse(st); return Object.assign(ev, f, { frozen: true }); }
       const snap = {}; for (const k of Object.keys(ev)) { const v = ev[k]; if (typeof v !== "function") snap[k] = v; }
-      const js = JSON.stringify(snap); if (js.length < 200000) localStorage.setItem(key, js); ev.frozen = true;
+      // d28zzj: don't stringify/setItem 90+ snapshots on the first paint (it contended with iOS's ~5 MB quota and blocked taps)
+      const js = JSON.stringify(snap);
+      if (js.length < 200000) setTimeout(() => { try { localStorage.setItem(key, js); } catch (e) { try { for (let i = localStorage.length - 1; i >= 0; i--) { const k = localStorage.key(i); if (k && k.startsWith("ag_frz:")) localStorage.removeItem(k); } localStorage.setItem(key, js); } catch (e2) {} } }, 0);
+      ev.frozen = true;
       if (Math.random() < 0.05) for (let i = localStorage.length - 1; i >= 0; i--) { const k = localStorage.key(i); if (k && k.startsWith("ag_frz:") && +k.split(":")[3] < nowS() - 3 * 86400) localStorage.removeItem(k); }
     } catch (e) {}
     return ev; }
