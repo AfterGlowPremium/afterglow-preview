@@ -177,7 +177,16 @@
     if (live()) {
       try {
         const off = canvas._glOff || (canvas._glOff = document.createElement("canvas"));
-        if (g.Photoreal.render(off, P) && blitGL(canvas, off)) { g.PhotoStage && (g.PhotoStage.mode = "live"); return Object.assign({ mode: "live" }, lit); }
+        let okR = g.Photoreal.render(off, P) && blitGL(canvas, off);
+        if (okR) {   // d28zzl: never a black sky — by day/twilight a near-black 3D frame is a bug; repaint with the 2D sky, and give up on 3D after two strikes
+          const BK = g.PhotoStage.blk || (g.PhotoStage.blk = { n: 0, bad: 0 });
+          if (P.elev > -4 && (BK.n++ < 4 || BK.n % 12 === 0)) { try {
+            const c2 = canvas.getContext("2d"), cw = canvas.width, ch = canvas.height; let sum = 0, k = 0;
+            if (c2 && cw > 8 && ch > 8) { for (const [fx, fy] of [[.3, .12], [.5, .2], [.7, .12], [.5, .3], [.2, .25], [.8, .25]]) { const d = c2.getImageData(Math.floor(cw * fx), Math.floor(ch * fy), 1, 1).data; sum += d[0] + d[1] + d[2]; k++; }
+              if (k && sum / (k * 3) < 6) { BK.bad++; console.warn("3D sky came out black — repainting with the 2D sky"); if (BK.bad >= 2 && g.Photoreal) g.Photoreal.dead = true; okR = false; } else BK.bad = 0; }
+          } catch (e) { } }
+        }
+        if (okR) { g.PhotoStage && (g.PhotoStage.mode = "live"); return Object.assign({ mode: "live" }, lit); }
       } catch (e) { console.warn("Photoreal render failed, using 2D sky", e); if (g.Photoreal) g.Photoreal.dead = true; }
     }
     g.PhotoStage && (g.PhotoStage.mode = "canvas");

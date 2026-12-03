@@ -51,9 +51,9 @@ test('localStorage eviction includes ag_frz snapshots', () => {
   assert.match(read('model.js'), /setTimeout\(\(\) => \{ try \{ localStorage\.setItem\(key, js\)/);
 });
 
-test('build id is d28zzk', () => {
-  assert.match(read('version.json'), /d28zzk/);
-  assert.match(read('index.html'), /AG_BUILD = "d28zzk"/);
+test('build id is d28zzl', () => {
+  assert.match(read('version.json'), /d28zzl/);
+  assert.match(read('index.html'), /AG_BUILD = "d28zzl"/);
 });
 
 test('hero movie cannot swallow taps and the map uses pan touch-action', () => {
@@ -67,4 +67,11 @@ test('Photoreal caps DPR and canvas size on iOS', () => {
   assert.match(pr, /isiOS/);
   assert.match(pr, /maxW = isiOS \? 960/);
   assert.match(pr, /dprCap = Math\.min\(P\.dprCap \|\| 2, isiOS \? 1\.25 : 2\)/);
+});
+
+test('d28zzl: exposure guard, black-frame net and offscreen-GL release are present (Preview)', () => {
+  assert.match(read('photoreal.js'), /if \(!\(ex > 0\) \|\| !isFinite\(ex\)\) ex = /);
+  assert.match(read('photoreal.js'), /if \(canvas\._relGL\) \{ canvas\._relGL = 0; return; \}/);
+  assert.match(read('photostage.js'), /3D sky came out black/);
+  assert.match(read('app.js'), /c\._glOff = null/);
 });

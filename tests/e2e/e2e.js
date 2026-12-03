@@ -86,6 +86,14 @@ async function run(envName, launch, dev, scenario) {
   res.sky = px; ck('sky canvas drawn (not blank/white)', px && !px.err && px.mx - px.mn > 20 && px.avg < 240 && px.avg > 3, JSON.stringify(px));
   const water = await F.evaluate(() => { const cv = document.querySelector('#pv'); if (!cv) return null; const g = document.createElement('canvas'); g.width = 32; g.height = 40; const x = g.getContext('2d'); x.drawImage(cv, 0, 0, 32, 40); const d = x.getImageData(0, 24, 32, 16).data; let mn = 255, mx = 0; for (let i = 0; i < d.length; i += 4) { const l = (d[i] + d[i + 1] + d[i + 2]) / 3; mn = Math.min(mn, l); mx = Math.max(mx, l); } return mx - mn; });
   ck('water/foreground rendered (texture in lower band)', water > 8, 'range=' + water);
+  // d28zzl: the sky must not go black — sample the sky canvas over ~6 s of animation, then after a touch on the map/page
+  const lum = () => F.evaluate(() => { const cv = document.querySelector('#pv'); if (!cv) return -1; const g = document.createElement('canvas'); g.width = 24; g.height = 12; const x = g.getContext('2d'); x.drawImage(cv, 0, 0, 24, 12); const d = x.getImageData(0, 0, 24, 6).data; let s = 0; for (let i = 0; i < d.length; i += 4) s += d[i] + d[i + 1] + d[i + 2]; return s / (d.length / 4) / 3; }).catch(() => -2);
+  const samples = []; for (let i = 0; i < 6; i++) { samples.push(await lum()); await sleep(1000); }
+  await F.evaluate(() => { const b = document.querySelector('#pv-play') || document.querySelector('.play'); if (b) b.click(); }).catch(() => { }); await sleep(2500); samples.push(await lum());
+  const cvb = await F.evaluate(() => { const c = document.querySelector('#pv'); if (!c) return null; const r = c.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + Math.min(r.height * .3, 80) }; }).catch(() => null);
+  if (cvb) { if (mobile) await p.touchscreen.tap(fr.x + cvb.x, fr.y + cvb.y).catch(() => { }); else await p.mouse.click(fr.x + cvb.x, fr.y + cvb.y).catch(() => { }); }   // touch ON the sky canvas
+  await sleep(1200); samples.push(await lum()); await sleep(1500); samples.push(await lum());
+  res.skySamples = samples.map(v => Math.round(v)); ck('sky not black during animation / after touch (mean luma > 12 on every sample, canvas present)', samples.length >= 8 && samples.every(v => v > 12), JSON.stringify(res.skySamples));
   const fsOk = await F.evaluate(() => !!(window.Photoreal || window.Preview)); ck('renderer loaded', fsOk);
   ck('main thread never locked (every evaluate answered <8 s)', !res.mainThreadStalls, res.mainThreadStalls);
   ck('no console/page errors', res.errors.length === 0, res.errors.slice(0, 3).join(' | '));

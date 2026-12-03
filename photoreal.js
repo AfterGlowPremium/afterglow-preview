@@ -1329,7 +1329,7 @@ void main(){
       if (gl) {
         if (!canvas._prHooked) {
           canvas._prHooked = 1;
-          canvas.addEventListener("webglcontextlost", ev => { ev.preventDefault(); canvas._pr = undefined; g.Photoreal.dead = true; console.warn("Photoreal WebGL context lost — falling back to 2D"); }, false);
+          canvas.addEventListener("webglcontextlost", ev => { ev.preventDefault(); canvas._pr = undefined; if (canvas._relGL) { canvas._relGL = 0; return; } g.Photoreal.dead = true; console.warn("Photoreal WebGL context lost — falling back to 2D"); }, false);
           canvas.addEventListener("webglcontextrestored", () => { g.Photoreal.dead = false; canvas._pr = undefined; try { setup(canvas); } catch (e) {} }, false);
         }
         const pr = gl.createProgram();
@@ -1390,7 +1390,8 @@ void main(){
     gl.uniform1f(U.uMeter, 0);
     const ovc = clamp((Math.max(P.mid, P.low, P.high * 0.6) - 0.5) / 0.45), gy = clamp(P.gray || 0);
     if (U.uOvcT) gl.uniform3fv(U.uOvcT, ovcTint(P.elev));
-    const ex = P.expo != null ? P.expo : meter(gl, U, w, h, P) * (1 - 0.3 * ovc * (1 - gy)) * (1 + gy * (0.15 - 0.4 * clamp((2 - P.elev) / 6)));   // d22: overcast exposed bright, not moody-dark
+    let ex = P.expo != null ? P.expo : meter(gl, U, w, h, P) * (1 - 0.3 * ovc * (1 - gy)) * (1 + gy * (0.15 - 0.4 * clamp((2 - P.elev) / 6)));   // d22: overcast exposed bright, not moody-dark
+    if (!(ex > 0) || !isFinite(ex)) ex = (autoExpo(P) > 0 && isFinite(autoExpo(P))) ? autoExpo(P) * 1.5 : 0.4;   // d28zzl: a bad/zero reading must never turn the sky black
     gl.viewport(0, 0, w, h); gl.uniform2f(U.uRes, w, h); gl.uniform1f(U.uMeter, 0); gl.uniform1f(U.uExpo, ex); if (U.uEV) gl.uniform1f(U.uEV, P.ev != null ? P.ev : (g.__agEV || 0)); if (U.uCon) { const C = P.con || {}; gl.uniform4f(U.uCon, C.pers || 0, C.short || 0, C.ang != null ? C.ang : 0.6, C.spread || 0); if (U.uConW) { const W = C.w; gl.uniform4f(U.uConW, W ? W.dx : 0, W ? W.dz : 0, W ? W.r0 : -1, W ? W.r1 : -1); } }
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     render.lastExpo = ex;
