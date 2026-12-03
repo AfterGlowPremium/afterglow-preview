@@ -1321,11 +1321,17 @@ void main(){
     return s;
   }
   function setup(canvas) {
-    if (canvas._pr !== undefined) return canvas._pr;
+    if (canvas._pr && canvas._pr.gl && !canvas._pr.gl.isContextLost()) return canvas._pr;
+    if (canvas._pr) canvas._pr = undefined;   // d28zzj: a lost context was cached forever, so later draws painted a blank canvas
     let st = null;
     try {
       const gl = canvas.getContext("webgl2", { antialias: false, preserveDrawingBuffer: true, powerPreference: "high-performance" });
       if (gl) {
+        if (!canvas._prHooked) {
+          canvas._prHooked = 1;
+          canvas.addEventListener("webglcontextlost", ev => { ev.preventDefault(); canvas._pr = undefined; if (canvas._relGL) { canvas._relGL = 0; return; } g.Photoreal.dead = true; console.warn("Photoreal WebGL context lost — falling back to 2D"); }, false);
+          canvas.addEventListener("webglcontextrestored", () => { g.Photoreal.dead = false; canvas._pr = undefined; try { setup(canvas); } catch (e) {} }, false);
+        }
         const pr = gl.createProgram();
         gl.attachShader(pr, compile(gl, gl.VERTEX_SHADER, VS)); gl.attachShader(pr, compile(gl, gl.FRAGMENT_SHADER, FS));
         gl.linkProgram(pr); if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(pr));
@@ -1346,11 +1352,17 @@ void main(){
 
   // params: { elev (deg geometric), sunAzOff (deg), high, mid, low (0..1), block, aod, rh, water, pier, shore, hills, camH (km), seed, wind, lq }
   function render(canvas, P) {
-    const st = setup(canvas); if (!st) return false;
+    let st;
+    try { st = setup(canvas); } catch (e) { return false; }
+    if (!st || !st.gl || st.gl.isContextLost()) { if (canvas) canvas._pr = undefined; return false; }
     const { gl, pr, U } = st;
-    const dpr = P.w ? 1 : Math.min(window.devicePixelRatio || 1, P.dprCap || 2), sc = P.lq ? 0.42 : (P.scale || 1);
+    try {
+    const isiOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    const dprCap = Math.min(P.dprCap || 2, isiOS ? 1.25 : 2);
+    const dpr = P.w ? 1 : Math.min(window.devicePixelRatio || 1, dprCap), sc = P.lq ? 0.42 : (P.scale || 1);
     const W = P.w || canvas.clientWidth || 600, H = P.h || canvas.clientHeight || 340;
-    const w = Math.max(64, Math.round(W * dpr * sc)), h = Math.max(48, Math.round(H * dpr * sc));
+    let w = Math.max(64, Math.round(W * dpr * sc)), h = Math.max(48, Math.round(H * dpr * sc));
+    { const maxW = isiOS ? 960 : 2048, maxH = isiOS ? 640 : 2048, s = Math.min(1, maxW / w, maxH / h); if (s < 1) { w = Math.max(64, Math.round(w * s)); h = Math.max(48, Math.round(h * s)); } }   // d28zzj: cap DPR and pixel size on iOS so a 3x phone does not lose the WebGL context
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
     gl.viewport(0, 0, w, h); gl.useProgram(pr); if (U.uFast) gl.uniform1f(U.uFast, P.fast ? 1 : 0); if (U.uGray) gl.uniform1f(U.uGray, clamp(P.gray || 0)); if (U.uGlow) { gl.uniform1f(U.uGlow, P.glow != null ? P.glow : 1); gl.uniform1f(U.uUnder, P.under || 0); gl.uniform1f(U.uTops, P.tops || 0); }
     const d2r = Math.PI / 180, e = P.elev * d2r, ea = (P.elev + refr(P.elev)) * d2r, az = (P.sunAzOff || 0) * d2r;
@@ -1378,11 +1390,13 @@ void main(){
     gl.uniform1f(U.uMeter, 0);
     const ovc = clamp((Math.max(P.mid, P.low, P.high * 0.6) - 0.5) / 0.45), gy = clamp(P.gray || 0);
     if (U.uOvcT) gl.uniform3fv(U.uOvcT, ovcTint(P.elev));
-    const ex = P.expo != null ? P.expo : meter(gl, U, w, h, P) * (1 - 0.3 * ovc * (1 - gy)) * (1 + gy * (0.15 - 0.4 * clamp((2 - P.elev) / 6)));   // d22: overcast exposed bright, not moody-dark
+    let ex = P.expo != null ? P.expo : meter(gl, U, w, h, P) * (1 - 0.3 * ovc * (1 - gy)) * (1 + gy * (0.15 - 0.4 * clamp((2 - P.elev) / 6)));   // d22: overcast exposed bright, not moody-dark
+    if (!(ex > 0) || !isFinite(ex)) ex = (autoExpo(P) > 0 && isFinite(autoExpo(P))) ? autoExpo(P) * 1.5 : 0.4;   // d28zzl: a bad/zero reading must never turn the sky black
     gl.viewport(0, 0, w, h); gl.uniform2f(U.uRes, w, h); gl.uniform1f(U.uMeter, 0); gl.uniform1f(U.uExpo, ex); if (U.uEV) gl.uniform1f(U.uEV, P.ev != null ? P.ev : (g.__agEV || 0)); if (U.uCon) { const C = P.con || {}; gl.uniform4f(U.uCon, C.pers || 0, C.short || 0, C.ang != null ? C.ang : 0.6, C.spread || 0); if (U.uConW) { const W = C.w; gl.uniform4f(U.uConW, W ? W.dx : 0, W ? W.dz : 0, W ? W.r0 : -1, W ? W.r1 : -1); } }
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     render.lastExpo = ex;
     return true;
+    } catch (e) { console.warn("Photoreal.render", e); if (canvas) canvas._pr = undefined; g.Photoreal.dead = true; return false; }
   }
   // d22: diffuse overcast tint by sun elevation: cool lavender-silver by day → faint muted mauve/peach around sunset → blue-gray dusk
   function ovcTint(e) {
@@ -1395,7 +1409,7 @@ void main(){
   // the way a photographer exposes a sunset (protect highlights, keep saturation). Blended with a twilight curve.
   const mcache = {};
   function meter(gl, U, w, h, P) {
-    const key = [P.con ? P.con.pers + 2 * P.con.short : 0, P.rays || 0, P.dog || 0, P.lookYaw || 0, P.lookPitch || 0, P.fovMul || 1, P.elev, P.high, P.mid, P.low, P.block, P.aod, P.seed, P.water, P.pier, P.shore || 0, P.city || 0, P.bridge || 0, P.midKm || 4.5, P.gap || 0, Math.round((P.chop || 0) * 5)].map(v => typeof v === "number" ? v.toFixed(3) : v).join("|") + "|" + (w / h).toFixed(2);
+    const key = [P.con ? P.con.pers + 2 * P.con.short : 0, P.rays || 0, P.dog || 0, P.lookYaw || 0, P.lookPitch || 0, P.fovMul || 1, Math.round((P.elev || 0) * 2) / 2, P.high, P.mid, P.low, P.block, P.aod, P.seed, P.water, P.pier, P.shore || 0, P.city || 0, P.bridge || 0, P.midKm || 4.5, P.gap || 0, Math.round((P.chop || 0) * 5)].map(v => typeof v === "number" ? v.toFixed(3) : v).join("|") + "|" + (w / h).toFixed(2);
     if (mcache[key]) return mcache[key];
     const mw = 64, mh = Math.max(24, Math.round(64 * h / w));
     gl.viewport(0, 0, mw, mh); gl.uniform2f(U.uRes, mw, mh); gl.uniform1f(U.uMeter, 1); gl.uniform1f(U.uLQ, 0); gl.uniform1f(U.uPixScale, w / mw);
@@ -1427,5 +1441,5 @@ void main(){
     const pitch = (vfov * (P.hero && P.surf ? 0.04 : P.surf > 1.2 ? 0.09 : 0.17)) * d2r * (P.fovMul || 1) / Math.max(0.2, P.fovMul || 1) + (P.lookPitch || 0) * d2r;
     const camKm = P.heroCam || P.camH || 0.002, dip = Math.sqrt(2 * camKm / 6371);
     return { vfov, pitch, hz: 0.5 + (Math.tan(pitch) + dip / Math.cos(pitch)) / (2 * Math.tan(vfov * d2r / 2)) }; }
-  g.Photoreal = { camera, render, meter, setup, autoExpo, hash, supported: () => { try { return !!document.createElement("canvas").getContext("webgl2"); } catch (e) { return false; } } };
+  g.Photoreal = { camera, render, meter, setup, autoExpo, hash, dead: false, supported: () => { try { return !g.Photoreal.dead && !!document.createElement("canvas").getContext("webgl2"); } catch (e) { return false; } } };
 })(window);

@@ -106,8 +106,10 @@
   // Now evict in order: other versions -> other mode -> marine -> everything but base; keep the key being written.
   const lsSet = (k, v) => { const s = JSON.stringify(v), put = () => { localStorage.setItem(k, s); return true; };
     try { return put(); } catch (e) {}
-    const other = RISE ? "sunset" : "sunrise", keys = () => Object.keys(localStorage).filter(x => x.startsWith("afterglow-v") && x !== k);
-    for (const drop of [x => !x.startsWith("afterglow-v15-"), x => x.endsWith("-" + other), x => x.includes("-marine-"), x => x !== "afterglow-v15-base", () => true]) {
+    // d28zzj: also evict ag_frz: snapshots (they are not afterglow-v* and were filling iOS Safari's ~5 MB quota)
+    const other = RISE ? "sunset" : "sunrise", keys = () => Object.keys(localStorage).filter(x => (x.startsWith("afterglow-v") || x.startsWith("ag_frz:")) && x !== k);
+    const dropFrz = x => x.startsWith("ag_frz:");
+    for (const drop of [dropFrz, x => !x.startsWith("afterglow-v15-"), x => x.endsWith("-" + other), x => x.includes("-marine-"), x => x !== "afterglow-v15-base", () => true]) {
       try { keys().filter(drop).forEach(x => localStorage.removeItem(x)); return put(); } catch (e) {}
     }
     return false; };
@@ -337,13 +339,16 @@
   }
 
   // ---------- Map ----------
-  const map = window.__agMap = L.map("map", { zoomControl: false, attributionControl: true, minZoom: 4 }).setView([34.5, -77.5], 5);
+  const map = window.__agMap = L.map("map", { zoomControl: false, attributionControl: true, minZoom: 4, tap: false }).setView([34.5, -77.5], 5);
+  // d28zzj: Leaflet 1.9.4 can keep a drag alive if iOS 26/27 drops touchend/touchcancel (taps then die). Disable the old tap simulator and reset an in-flight drag.
+  const resetDrag = () => { try { if (map.dragging && map.dragging.enabled()) { map.dragging.disable(); map.dragging.enable(); } } catch (e) {} };
+  document.addEventListener("touchcancel", resetDrag, true);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) resetDrag(); });
   { const mc = document.getElementById("map"); map.on("movestart zoomstart", () => mc.classList.add("moving")); map.on("moveend zoomend", () => mc.classList.remove("moving")); }   // d14: pause pin animations while panning
   L.control.zoom({ position: "bottomright" }).addTo(map);
-  L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}", { attribution: "Tiles © Esri — Esri, HERE, Garmin, © OpenStreetMap contributors", maxZoom: 16, updateWhenZooming: false, keepBuffer: 1 }).addTo(map);   // FREEZE TEST 2 2026-11-24 (Preview only): tile buffer 3 -> 1
+  L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}", { attribution: "Tiles © Esri — Esri, HERE, Garmin, © OpenStreetMap contributors", maxZoom: 16, updateWhenZooming: false, keepBuffer: 3 }).addTo(map);
   map.createPane("labels"); map.getPane("labels").style.zIndex = 450; map.getPane("labels").style.pointerEvents = "none";
-  // FREEZE TEST 2 2026-11-24 (Preview only): second (labels) tile layer NOT loaded — one tile layer only
-  // L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}", { pane: "labels", maxZoom: 16, updateWhenZooming: false, keepBuffer: 3 }).addTo(map);
+  L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}", { pane: "labels", maxZoom: 16, updateWhenZooming: false, keepBuffer: 3 }).addTo(map);
   const overlays = {
     vis: L.tileLayer(Sat.tileUrl("vis"), { opacity: 0.7, attribution: "GOES-East via Iowa Env. Mesonet", maxNativeZoom: 8, updateWhenZooming: false }),
     cirrus: L.tileLayer(Sat.tileUrl("cirrus"), { opacity: 0.7, attribution: "GOES-East via Iowa Env. Mesonet", maxNativeZoom: 8, updateWhenZooming: false }),
@@ -379,10 +384,6 @@
   const markers = {};
   window.__agRender = () => renderMarkers();
   function renderMarkers() {
-    // FREEZE TEST 3 2026-11-24 (Preview only, Sean): NO map pins at all — test if the ~92 pin DOM nodes / their
-    // refresh cycle are what locks the map on iPhone since iOS 27.2.1 (tests 1-2: hero loop off + single tile
-    // layer still locked, and test 2 locked at the moment of trying to select). List below the map still works.
-    return;
     // 95+ pins pulse; ?demo=hot shows the pulse on the top 3 spots (pin label forced to ≥ 96 for the demo only — scores elsewhere untouched)
     const hotDemo = /[?&]demo=hot\b/.test(location.search) ? new Set(state.results.slice().sort((a, b) => b.ev.score - a.ev.score).slice(0, 3).map(x => x.spot.id)) : null;
     state.results.forEach(r => {
@@ -452,10 +453,7 @@
       <div class="ring" style="--p:${b.ev.score};--c:${lb.c}"><b>${b.ev.score}</b><i>${lb.t}</i></div></div>
       <div class="hero-why">${b.ev.reasons[0]} Best minute ~${fmtTime(b.ev.timing.peak, b.tz)}.</div><div class="conf ${conf.c}">${conf.t}</div>`;
     $("#hero").onclick = () => openDetail(b.spot.id);
-    // FREEZE TEST 2026-11-24 (Preview only, Sean): hero movie loop disabled — one static frame instead.
-    // Diagnosis: since the iOS update the continuous WebGL hero loop saturates the main thread on iPhone
-    // (native scrollers like the day strip still move, but map pan and button taps, which need JS, die).
-    try { const cv = document.getElementById("hero-cv"); if (cv && window.Preview) { const W = Math.max(64, cv.clientWidth || 360), H = Math.max(40, cv.clientHeight || 200); cv.width = W; cv.height = H; const tmp = document.createElement("canvas"); tmp.width = W; tmp.height = H; Preview.draw(tmp, b.spot, b.ev, b.ev.timing.peak); cv.getContext("2d").drawImage(tmp, 0, 0, W, H); const el = document.getElementById("hero-t"); if (el) el.textContent = fmtTime(b.ev.timing.peak, b.tz); } } catch (e) {}
+    heroMovie(b);
   }
   // d26n: hero "movie" — the top spot's forecast scene playing golden hour → afterglow (sunrise: blue hour → golden), looped, ~12 fps,
   // low resolution; starts after the forecast is ready, pauses off-screen, in a hidden tab or while a spot is open.
@@ -465,16 +463,25 @@
   // renderer is destroyed when a spot opens and rebuilt ~300 ms after it closes; black output is detected and retried 3x, then a 2D sky fallback.
   function hmDrop() { if (HM.off) { relGL(HM.off); HM.off = null; } }
   function heroMovie(b) {
-    HM.b = b; const cv = document.getElementById("hero-cv"); if (!cv || !window.PhotoStage) return; HM.fails = 0; HM.twoD = false; hmDrop();
+    HM.b = b; const cv = document.getElementById("hero-cv"); if (!cv || !window.PhotoStage) return; HM.fails = 0; HM.twoD = true; hmDrop();   // d28zzj: map-page hero stays on the 2D renderer — WebGL+readPixels on this loop froze taps (Nov 23 profile: meter 99.7s/100s). Detail view is still photoreal.
     if (HM.io) { HM.io.disconnect(); HM.io = null; } HM.paused = false;
+    if (HM.halted) {   // d28zzj: a prior tap or slow frame already stopped the loop — do not restart it when update() re-renders the hero
+      try { const W = Math.max(64, cv.clientWidth || 360), H = Math.max(40, cv.clientHeight || 200); cv.width = W; cv.height = H; const tmp = document.createElement("canvas"); tmp.width = W; tmp.height = H; Preview.draw(tmp, b.spot, b.ev, b.ev.timing.peak); cv.getContext("2d").drawImage(tmp, 0, 0, W, H); const el = document.getElementById("hero-t"); if (el) el.textContent = fmtTime(b.ev.timing.peak, b.tz); } catch (e) {}
+      return; }
+    HM.stopped = false; HM.expo = null;
     const T = b.ev.timing, a0 = RISE ? (T.civilEnd || T.sunset - 1800) : (T.golden || T.sunset - 2700), a1 = RISE ? (T.golden || T.sunset + 2700) : (T.civilEnd || T.glowEnd || T.sunset + 1800);
     const t0 = Math.min(a0, a1), t1 = Math.max(a0, a1), DUR = 14000; let last = 0, n = 0; const start = performance.now();
-    const fr = now => { HM.raf = 0; if (HM.b !== b || !document.body.contains(cv)) return;
+    const stopHero = () => { HM.stopped = true; HM.halted = true; if (HM.raf) { cancelAnimationFrame(HM.raf); HM.raf = 0; } hmDrop(); };
+    if (!HM.arm) { HM.arm = 1; const halt = () => { if (!HM.stopped) stopHero(); };
+      document.addEventListener("pointerdown", halt, { capture: true, passive: true });
+      document.addEventListener("touchstart", halt, { capture: true, passive: true }); }
+    const fr = now => { HM.raf = 0; if (HM.stopped || HM.b !== b || !document.body.contains(cv)) return;
       if (document.body.classList.contains("detail-open")) { hmDrop(); return; }
       if (document.hidden || HM.paused) return;
       HM.raf = requestAnimationFrame(fr); if (now - last < 80) return;
       { const r = cv.getBoundingClientRect(); if (r.bottom < 0 || r.top > innerHeight || !r.width) { hmDrop(); return; } }   // off-screen: keep ticking cheaply, no drawing
       last = now;
+      const tDraw = performance.now();
       const f = ((now - start) % DUR) / DUR, tt = t0 + (t1 - t0) * f, dpr = Math.min(1.5, window.devicePixelRatio || 1), W = Math.max(64, Math.round(cv.clientWidth * dpr)), H = Math.max(40, Math.round(cv.clientHeight * dpr));
       if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
       const c2 = cv.getContext("2d");
@@ -482,17 +489,22 @@
         if (HM.twoD || !PhotoStage.live()) { const tmp = HM.tmp || (HM.tmp = document.createElement("canvas")); tmp.width = W; tmp.height = H; Preview.draw(tmp, b.spot, b.ev, tt); c2.drawImage(tmp, 0, 0, W, H); }
         else {
           if (!HM.off) { HM.off = document.createElement("canvas"); }
-          const off = HM.off; PhotoStage.draw(off, b.spot, b.ev, tt, { w: Math.round(W / 1.6), h: Math.round(H / 1.6), fast: 1 });
+          const off = HM.off, opt = { w: Math.round(W / 1.6), h: Math.round(H / 1.6), fast: 1, lq: 1 };
+          if (HM.expo == null) { const elev = (window.Model && Model.sunPos) ? Model.sunPos(tt, b.spot.lat, b.spot.lng).elev : 0; HM.expo = (window.Photoreal && Photoreal.autoExpo) ? Photoreal.autoExpo({ elev }) : 0.4; }
+          opt.expo = HM.expo;   // d28zzj: never call meter()/readPixels on the hero loop — that blocked taps
+          PhotoStage.draw(off, b.spot, b.ev, tt, opt);
           const g = off._pr && off._pr.gl; if (!g || g.isContextLost()) throw new Error("ctx");
           c2.drawImage(off, 0, 0, W, H);
-          if (++n % 25 === 1) { const d = c2.getImageData(W >> 1, H >> 2, 4, 4).data; let s = 0; for (let i = 0; i < d.length; i += 4) s += d[i] + d[i + 1] + d[i + 2]; if (s / 48 < 4) throw new Error("black"); else HM.fails = 0; }
+          if (n++ === 0) { const d = c2.getImageData(W >> 1, H >> 2, 4, 4).data; let s = 0; for (let i = 0; i < d.length; i += 4) s += d[i] + d[i + 1] + d[i + 2]; if (s / 48 < 4) throw new Error("black"); else HM.fails = 0; }
         }
       } catch (e) { hmDrop(); if (++HM.fails >= 3) HM.twoD = true; }
-      const el = document.getElementById("hero-t"); if (el) el.textContent = fmtTime(tt, b.tz); };
-    const go = () => { if (!HM.raf) HM.raf = requestAnimationFrame(fr); };
-    HM.go = go; setTimeout(go, 600); clearInterval(HM.wd); HM.wd = setInterval(go, 1500);   // watchdog: restart the loop if anything stopped it
+      const el = document.getElementById("hero-t"); if (el) el.textContent = fmtTime(tt, b.tz);
+      if (performance.now() - tDraw > 200) stopHero();   // d28zzj: a slow frame means the phone can't keep up — leave the last still and give taps back
+    };
+    const go = () => { if (HM.stopped) return; if (!HM.raf) HM.raf = requestAnimationFrame(fr); };
+    HM.go = go; setTimeout(go, 600); clearInterval(HM.wd); HM.wd = setInterval(go, 1500);   // watchdog: restart the loop if anything stopped it (not after a user tap / slow frame)
   }
-  function relGL(c) { try { const g = c && c._pr && c._pr.gl; const x = g && g.getExtension("WEBGL_lose_context"); if (x && !g.isContextLost()) x.loseContext(); } catch (e) {} }
+  function relGL(c) { try { for (const k of [c, c && c._glOff]) { const g = k && k._pr && k._pr.gl; const x = g && g.getExtension("WEBGL_lose_context"); if (x && !g.isContextLost()) { k._relGL = 1; x.loseContext(); } if (k && k !== c) { k._pr = undefined; } } if (c && c._glOff) c._glOff = null; } catch (e) {} }   // d28zzl: release the offscreen 3D canvas too (iOS context limit)
   window.__agRelGL = relGL; window.__agHM = HM;
   document.addEventListener("visibilitychange", () => HM.go && HM.go());
   new MutationObserver(() => HM.go && HM.go()).observe(document.body, { attributes: true, attributeFilter: ["class"] });
@@ -1171,11 +1183,47 @@
     $("#arch-exit").onclick = exitArchive;
   }
 
+  // d28zzk: "Reading the sky…" can never hang. loadData() has no overall deadline (10 s live race + 40 s wait + retries = 100 s+ when Open-Meteo is
+  // slow or 429s and the baked snapshot is stale), so the first paint races it against BOOT_MS and falls back to the best forecast on hand
+  // (any-age cache, else the baked snapshot), clearly labelled old; the live fetch keeps running and refreshes the screen when it lands.
+  const BOOT_MS = 14000;
+  async function oldForecast() {
+    const sig = SPOTS.map(s => s.id).join("|"), n = SPOTS.length, BK = "afterglow-v15-base", DK = "afterglow-v15-" + MODE;
+    const okB = c => c && c.sig === sig && c.S && c.S.length === n, okD = c => c && c.sig === sig && c.W && c.W.length === n * 3 && c.E && c.E.length === n;
+    const join = (b, dd, extra) => Object.assign({ at: Math.min(b.at, dd.at), sig, S: b.S, AQ: b.AQ, fcModel: b.fcModel, W: dd.W, E: dd.E, WF: dd.WF }, extra || {});
+    try { const B = lsGet(BK), D = lsGet(DK); if (okB(B) && okD(D)) return join(B, D, { stale: true, old: true }); } catch (e) {}
+    try { const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 6000);
+      const [sb, sd] = await Promise.all(["base", MODE].map(x => fetch(`data/snap-${x}.json`, { signal: ctl.signal }).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }))); clearTimeout(to);
+      if (okB(sb) && okD(sd)) return join(sb, sd, { snapshot: true, old: true });
+      // the baked snapshot predates the newest spots (d28zzk: 88 vs 92) — re-index it onto today's spot list by id; a spot the snapshot doesn't have borrows its nearest neighbour's sky
+      const ids = String(sb.sig || "").split("|"), m = ids.length;
+      if (m && sb.S && sb.S.length === m && sd.W && sd.W.length === m * 3 && sd.E && sd.E.length === m) {
+        const at = ids.map(id => SPOTS.find(s => s.id === id)), near = sp => { let bi = 0, bd = 1e9; at.forEach((o, j) => { if (!o) return; const dd = (o.lat - sp.lat) ** 2 + ((o.lng - sp.lng) * Math.cos(sp.lat * Math.PI / 180)) ** 2; if (dd < bd) { bd = dd; bi = j; } }); return bi; };
+        const map = SPOTS.map(sp => { const j = ids.indexOf(sp.id); return j >= 0 ? j : near(sp); });
+        const S = map.map(j => sb.S[j]), W = map.flatMap(j => [sd.W[j * 3], sd.W[j * 3 + 1], sd.W[j * 3 + 2]]), E = map.map(j => sd.E[j]);
+        const AQ = sb.AQ && sb.AQ.length === m ? map.map(j => sb.AQ[j]) : null, WF = sd.WF && sd.WF.length === m ? map.map(j => sd.WF[j]) : undefined;
+        return { at: Math.min(sb.at, sd.at), sig, S, AQ, fcModel: sb.fcModel, W, E, WF, snapshot: true, old: true, realigned: true }; }
+    } catch (e) { console.warn("old snapshot unavailable", e); }
+    return null;
+  }
+  async function loadDataBounded() {
+    const main = loadData(); main.catch(() => {});
+    let r; try { r = await Promise.race([main.then(d => ({ d })), sleep(BOOT_MS).then(() => ({ slow: true }))]); } catch (e) { r = { err: e }; }
+    if (r.d) return r.d;
+    console.warn("forecast not ready in " + BOOT_MS + " ms — showing the best saved forecast", r.err || "");
+    const old = await oldForecast();
+    if (!old) { if (r.err) throw r.err; throw new Error("Forecast timed out"); }
+    old.bg = main; return old;
+  }
+  window.__agNoSky = (why) => { const L = $("#loading"); if (!L || L.classList.contains("done")) return;
+    L.innerHTML = `<div class="neutral-scene" aria-hidden="true"><div class="ns-sky"></div><div class="ns-sea"></div></div><div class="err ns-msg"><b>Forecast unavailable</b><br>${why || "Couldn't reach the forecast service (Open-Meteo)."} Check your connection and <a href="#" onclick="location.reload();return false">tap to retry</a>.</div>`; };
+  setTimeout(() => { const L = $("#loading"); if (L && !L.classList.contains("done") && !L.querySelector(".ns-msg")) window.__agNoSky("The forecast is taking too long."); }, 30000);   // last-resort watchdog
+
   // boot
   // d25y: the loading screen waits only for the forecast itself; NOAA HRRR overrides + marine join within 1.2 s or are applied when they land
   const nP = loadNoaa(), mP = loadMarine().catch(() => null), soon = p => Promise.race([p, sleep(1200).then(() => undefined)]);
   window.__agT0 = performance.now();
-  loadData().then(async d => { const [N, MW] = await Promise.all([soon(nP), soon(mP)]); return [d, N, MW]; }).then(([d, N, MW]) => {
+  loadDataBounded().then(async d => { const [N, MW] = await Promise.all([soon(nP), soon(mP)]); return [d, N, MW]; }).then(([d, N, MW]) => {
     if (N === undefined) nP.then(N2 => { state.noaa = N2; window.AGNoaa = N2; if (!state.arch && state.data) { applyNoaa(state.data, N2); update(); } });
     if (MW === undefined) mP.then(M2 => { if (state.data && !state.arch) { applyMarine(state.data, M2); update(); } });
     applyMarine(d, MW || null); state.marineW = MW || null; N = N || null; state.noaa = N; window.AGNoaa = N; window.AGDay = () => state.day; applyNoaa(d, N); state.data = d;
@@ -1213,12 +1261,13 @@
       if (q.get("day") != null && state.data.S[0].daily.time[+q.get("day")] != null) { state.day = +q.get("day"); state.autoDay = false; update(); }
       if (id && state.results.some(x => x.spot.id === id)) Promise.resolve(openDetail(id)).then(() => { const sl = $("#scrub"); if (q.get("t") && sl) { const T = state.results.find(x => x.spot.id === id).ev.timing; const R2 = state.results.find(x => x.spot.id === id).ev, bw = R2.bonus && R2.bonus.bow && R2.bonus.bow.win; { const tv = +q.get("t"); sl.value = q.get("t") === "peak" ? T.peak : q.get("t") === "bow" && bw ? (bw.start + bw.end) / 2 : isFinite(tv) ? Math.max(+sl.min, Math.min(+sl.max, Math.abs(tv) < 1440 ? T.sunset + 60 * tv : tv)) : T.peak; } /* d28zzb: t=-15 → minutes from the event (T.sunset = sunrise in sunrise mode); else absolute unix time */ sl.dispatchEvent(new Event("input")); } if (q.get("play") === "1") setTimeout(() => { const b = $("#pv-play"); if (b) b.click(); }, 700); }); }
     $("#updated").innerHTML = "Forecast updated " + new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZoneName: "short" }).format(new Date(d.at)) +
+      (d.old ? ` · <span class="src fb">Old forecast</span> saved ${new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" }).format(new Date(d.at))} — live forecast unreachable, retrying in the background` : "") +
       (d.snapshot ? ` · <span class="src fb">Snapshot</span> live forecast busy — showing NOAA data saved ${fmtClock(new Date(d.at).toISOString())}` : d.stale ? ` · <span class="src fb">Cached</span> live forecast busy — using last download` : "") +
       (d.lite ? ` · <span class="src fb">Reduced</span> core cloud/wind variables only` : "") +
       (d.fcModel === "fallback" ? ` · <span class="src fb">Fallback</span> NOAA mirror unreachable — Open-Meteo best-match` : ` · <span class="src model">NOAA model</span> HRRR→GFS`) +
       (N ? ` · <span class="src obs">NOAA obs</span> GOES-19 L2 ${N.goes && N.goes.products.ACM ? fmtClock(N.goes.products.ACM.scan_utc) : "n/a"}${N.hrrr ? `, HRRR ${new Date(N.hrrr.cycle_utc).toISOString().slice(11, 13)}Z direct` : ""}${N.metar ? `, METAR` : ""}` : ` · <span class="src fb">NOAA direct feed offline</span>`);
   }).catch(err => {
     console.error(err);
-    $("#loading").innerHTML = `<div class="neutral-scene" aria-hidden="true"><div class="ns-sky"></div><div class="ns-sea"></div></div><div class="err ns-msg"><b>Forecast unavailable</b><br>Couldn't reach the forecast service (Open-Meteo). Check your connection and <a href="#" onclick="location.reload();return false">tap to retry</a>.</div>`;
+    window.__agNoSky();
   });
 })();
