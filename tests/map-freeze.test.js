@@ -51,9 +51,9 @@ test('localStorage eviction includes ag_frz snapshots', () => {
   assert.match(read('model.js'), /setTimeout\(\(\) => \{ try \{ localStorage\.setItem\(key, js\)/);
 });
 
-test('build id is d28zzj', () => {
-  assert.match(read('version.json'), /d28zzj/);
-  assert.match(read('index.html'), /AG_BUILD = "d28zzj"/);
+test('build id is d28zzk', () => {
+  assert.match(read('version.json'), /d28zzk/);
+  assert.match(read('index.html'), /AG_BUILD = "d28zzk"/);
 });
 
 test('hero movie cannot swallow taps and the map uses pan touch-action', () => {

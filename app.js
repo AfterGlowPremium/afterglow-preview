@@ -1183,11 +1183,47 @@
     $("#arch-exit").onclick = exitArchive;
   }
 
+  // d28zzk: "Reading the sky…" can never hang. loadData() has no overall deadline (10 s live race + 40 s wait + retries = 100 s+ when Open-Meteo is
+  // slow or 429s and the baked snapshot is stale), so the first paint races it against BOOT_MS and falls back to the best forecast on hand
+  // (any-age cache, else the baked snapshot), clearly labelled old; the live fetch keeps running and refreshes the screen when it lands.
+  const BOOT_MS = 14000;
+  async function oldForecast() {
+    const sig = SPOTS.map(s => s.id).join("|"), n = SPOTS.length, BK = "afterglow-v15-base", DK = "afterglow-v15-" + MODE;
+    const okB = c => c && c.sig === sig && c.S && c.S.length === n, okD = c => c && c.sig === sig && c.W && c.W.length === n * 3 && c.E && c.E.length === n;
+    const join = (b, dd, extra) => Object.assign({ at: Math.min(b.at, dd.at), sig, S: b.S, AQ: b.AQ, fcModel: b.fcModel, W: dd.W, E: dd.E, WF: dd.WF }, extra || {});
+    try { const B = lsGet(BK), D = lsGet(DK); if (okB(B) && okD(D)) return join(B, D, { stale: true, old: true }); } catch (e) {}
+    try { const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 6000);
+      const [sb, sd] = await Promise.all(["base", MODE].map(x => fetch(`data/snap-${x}.json`, { signal: ctl.signal }).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }))); clearTimeout(to);
+      if (okB(sb) && okD(sd)) return join(sb, sd, { snapshot: true, old: true });
+      // the baked snapshot predates the newest spots (d28zzk: 88 vs 92) — re-index it onto today's spot list by id; a spot the snapshot doesn't have borrows its nearest neighbour's sky
+      const ids = String(sb.sig || "").split("|"), m = ids.length;
+      if (m && sb.S && sb.S.length === m && sd.W && sd.W.length === m * 3 && sd.E && sd.E.length === m) {
+        const at = ids.map(id => SPOTS.find(s => s.id === id)), near = sp => { let bi = 0, bd = 1e9; at.forEach((o, j) => { if (!o) return; const dd = (o.lat - sp.lat) ** 2 + ((o.lng - sp.lng) * Math.cos(sp.lat * Math.PI / 180)) ** 2; if (dd < bd) { bd = dd; bi = j; } }); return bi; };
+        const map = SPOTS.map(sp => { const j = ids.indexOf(sp.id); return j >= 0 ? j : near(sp); });
+        const S = map.map(j => sb.S[j]), W = map.flatMap(j => [sd.W[j * 3], sd.W[j * 3 + 1], sd.W[j * 3 + 2]]), E = map.map(j => sd.E[j]);
+        const AQ = sb.AQ && sb.AQ.length === m ? map.map(j => sb.AQ[j]) : null, WF = sd.WF && sd.WF.length === m ? map.map(j => sd.WF[j]) : undefined;
+        return { at: Math.min(sb.at, sd.at), sig, S, AQ, fcModel: sb.fcModel, W, E, WF, snapshot: true, old: true, realigned: true }; }
+    } catch (e) { console.warn("old snapshot unavailable", e); }
+    return null;
+  }
+  async function loadDataBounded() {
+    const main = loadData(); main.catch(() => {});
+    let r; try { r = await Promise.race([main.then(d => ({ d })), sleep(BOOT_MS).then(() => ({ slow: true }))]); } catch (e) { r = { err: e }; }
+    if (r.d) return r.d;
+    console.warn("forecast not ready in " + BOOT_MS + " ms — showing the best saved forecast", r.err || "");
+    const old = await oldForecast();
+    if (!old) { if (r.err) throw r.err; throw new Error("Forecast timed out"); }
+    old.bg = main; return old;
+  }
+  window.__agNoSky = (why) => { const L = $("#loading"); if (!L || L.classList.contains("done")) return;
+    L.innerHTML = `<div class="neutral-scene" aria-hidden="true"><div class="ns-sky"></div><div class="ns-sea"></div></div><div class="err ns-msg"><b>Forecast unavailable</b><br>${why || "Couldn't reach the forecast service (Open-Meteo)."} Check your connection and <a href="#" onclick="location.reload();return false">tap to retry</a>.</div>`; };
+  setTimeout(() => { const L = $("#loading"); if (L && !L.classList.contains("done") && !L.querySelector(".ns-msg")) window.__agNoSky("The forecast is taking too long."); }, 30000);   // last-resort watchdog
+
   // boot
   // d25y: the loading screen waits only for the forecast itself; NOAA HRRR overrides + marine join within 1.2 s or are applied when they land
   const nP = loadNoaa(), mP = loadMarine().catch(() => null), soon = p => Promise.race([p, sleep(1200).then(() => undefined)]);
   window.__agT0 = performance.now();
-  loadData().then(async d => { const [N, MW] = await Promise.all([soon(nP), soon(mP)]); return [d, N, MW]; }).then(([d, N, MW]) => {
+  loadDataBounded().then(async d => { const [N, MW] = await Promise.all([soon(nP), soon(mP)]); return [d, N, MW]; }).then(([d, N, MW]) => {
     if (N === undefined) nP.then(N2 => { state.noaa = N2; window.AGNoaa = N2; if (!state.arch && state.data) { applyNoaa(state.data, N2); update(); } });
     if (MW === undefined) mP.then(M2 => { if (state.data && !state.arch) { applyMarine(state.data, M2); update(); } });
     applyMarine(d, MW || null); state.marineW = MW || null; N = N || null; state.noaa = N; window.AGNoaa = N; window.AGDay = () => state.day; applyNoaa(d, N); state.data = d;
@@ -1225,12 +1261,13 @@
       if (q.get("day") != null && state.data.S[0].daily.time[+q.get("day")] != null) { state.day = +q.get("day"); state.autoDay = false; update(); }
       if (id && state.results.some(x => x.spot.id === id)) Promise.resolve(openDetail(id)).then(() => { const sl = $("#scrub"); if (q.get("t") && sl) { const T = state.results.find(x => x.spot.id === id).ev.timing; const R2 = state.results.find(x => x.spot.id === id).ev, bw = R2.bonus && R2.bonus.bow && R2.bonus.bow.win; { const tv = +q.get("t"); sl.value = q.get("t") === "peak" ? T.peak : q.get("t") === "bow" && bw ? (bw.start + bw.end) / 2 : isFinite(tv) ? Math.max(+sl.min, Math.min(+sl.max, Math.abs(tv) < 1440 ? T.sunset + 60 * tv : tv)) : T.peak; } /* d28zzb: t=-15 → minutes from the event (T.sunset = sunrise in sunrise mode); else absolute unix time */ sl.dispatchEvent(new Event("input")); } if (q.get("play") === "1") setTimeout(() => { const b = $("#pv-play"); if (b) b.click(); }, 700); }); }
     $("#updated").innerHTML = "Forecast updated " + new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZoneName: "short" }).format(new Date(d.at)) +
+      (d.old ? ` · <span class="src fb">Old forecast</span> saved ${new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" }).format(new Date(d.at))} — live forecast unreachable, retrying in the background` : "") +
       (d.snapshot ? ` · <span class="src fb">Snapshot</span> live forecast busy — showing NOAA data saved ${fmtClock(new Date(d.at).toISOString())}` : d.stale ? ` · <span class="src fb">Cached</span> live forecast busy — using last download` : "") +
       (d.lite ? ` · <span class="src fb">Reduced</span> core cloud/wind variables only` : "") +
       (d.fcModel === "fallback" ? ` · <span class="src fb">Fallback</span> NOAA mirror unreachable — Open-Meteo best-match` : ` · <span class="src model">NOAA model</span> HRRR→GFS`) +
       (N ? ` · <span class="src obs">NOAA obs</span> GOES-19 L2 ${N.goes && N.goes.products.ACM ? fmtClock(N.goes.products.ACM.scan_utc) : "n/a"}${N.hrrr ? `, HRRR ${new Date(N.hrrr.cycle_utc).toISOString().slice(11, 13)}Z direct` : ""}${N.metar ? `, METAR` : ""}` : ` · <span class="src fb">NOAA direct feed offline</span>`);
   }).catch(err => {
     console.error(err);
-    $("#loading").innerHTML = `<div class="neutral-scene" aria-hidden="true"><div class="ns-sky"></div><div class="ns-sea"></div></div><div class="err ns-msg"><b>Forecast unavailable</b><br>Couldn't reach the forecast service (Open-Meteo). Check your connection and <a href="#" onclick="location.reload();return false">tap to retry</a>.</div>`;
+    window.__agNoSky();
   });
 })();
