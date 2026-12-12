@@ -377,28 +377,28 @@
     $("#overlay-note").textContent = { none: "", vis: "Live GOES-East visible (daytime only) — bright = thick cloud.", cirrus: "Live GOES-East band 4 cirrus — bright = thin high ice cloud (the good canvas). Daytime only.", ir: "Live GOES-East infrared — colored = cold, high cloud tops.", radar: "Live NEXRAD radar — rain now.", low: "ESTIMATED from forecast: low cloud (stratus/cumulus, below 6,500 ft) at event time.", mid: "ESTIMATED from forecast: mid cloud (altocumulus/altostratus, 6,500–20,000 ft) at event time.", high: "ESTIMATED from forecast: high cloud (cirrus, above 20,000 ft) at event time." }[o] + (state.day > 0 && ["vis","cirrus","ir","radar"].includes(o) ? " · Future day → ESTIMATED from forecast, not satellite." : "");
   }));
   const markers = {};
+  const pinCanvas = L.canvas();   // FREEZE TEST 4: one shared canvas renderer for every pin (no per-pin DOM)
   window.__agRender = () => renderMarkers();
   function renderMarkers() {
-    // FREEZE TEST 3 2026-11-24 (Preview only, Sean): NO map pins at all — test if the ~92 pin DOM nodes / their
-    // refresh cycle are what locks the map on iPhone since iOS 27.2.1 (tests 1-2: hero loop off + single tile
-    // layer still locked, and test 2 locked at the moment of trying to select). List below the map still works.
-    return;
-    // 95+ pins pulse; ?demo=hot shows the pulse on the top 3 spots (pin label forced to ≥ 96 for the demo only — scores elsewhere untouched)
+    // FREEZE TEST 4 2026-12-12 (Preview only, Sean): pins are BACK, but as canvas circleMarkers instead of
+    // divIcon DOM pins — no per-pin DOM nodes, no box-shadow glow, no CSS pulse/animation. Test 3 (pin-free,
+    // d28zzg) stayed usable on Sean's iPhone (iOS 27.2.1), so this isolates whether featherweight canvas pins
+    // keep the map alive. Fill = the app's score color (label().c); trifecta spots get a white 2px stroke and
+    // 95+ spots a slightly bigger dot. Same click path as the old pins: tap -> openDetail(spot.id).
+    // ?demo=hot still forces the top 3 spots' pin score to ≥ 96 for the demo only — scores elsewhere untouched.
     const hotDemo = /[?&]demo=hot\b/.test(location.search) ? new Set(state.results.slice().sort((a, b) => b.ev.score - a.ev.score).slice(0, 3).map(x => x.spot.id)) : null;
     state.results.forEach(r => {
       const pScore = hotDemo && hotDemo.has(r.spot.id) ? Math.max(96, r.ev.score) : r.ev.score, hot = pScore >= 95;
       const lb = label(pScore);
-      const B = r.ev.bonus, T = r.ev.tri, ic = pinIcons(r);
-      const bx = (B.dog.p >= BONUS_MIN ? `<em class="pb dog" title="Sun dogs ${B.dog.p}%">◉</em>` : "") + ((!state.arch && window.AGX && AGX.badges(r.spot)) || "");
-      const html = `<div class="pin${T.on ? " tri" : ""}${hot ? " hot" : ""}" style="--c:${lb.c}"${hot ? ` title="${pScore} — top-tier sky"` : ""}><span>${pScore}</span>${bx}${T.on ? `<em class="ptri" title="Trifecta">✦</em>` : ""}${ic.length ? `<div class="pwx">${ic.map(x => `<i class="${x.c}" title="${x.t}">${x.i}</i>`).join("")}</div>` : ""}</div>`;
-      const icon = L.divIcon({ className: "pin-wrap", html, iconSize: [32, 32], iconAnchor: [16, 16] });
-      if (markers[r.spot.id]) { if (markers[r.spot.id]._agHtml !== html) markers[r.spot.id].setIcon(icon); }   // d14: skip unchanged pins (was rebuilding all ~70 pin DOM nodes on every refresh)
-      else markers[r.spot.id] = L.marker(vPos(r.spot), { icon, riseOnHover: true }).addTo(map)
+      const T = r.ev.tri;
+      const style = { renderer: pinCanvas, radius: T.on ? 9 : hot ? 8 : 6, color: T.on ? "#ffffff" : "#10131a", weight: T.on ? 2 : 1, opacity: 1, fillColor: lb.c, fillOpacity: 0.92 };
+      const key = `${pScore}|${T.on ? 1 : 0}`;
+      if (markers[r.spot.id]) { if (markers[r.spot.id]._agKey !== key) markers[r.spot.id].setStyle(style); }   // canvas redraw only when score/tri changed (was: skip unchanged pin DOM)
+      else markers[r.spot.id] = L.circleMarker(vPos(r.spot), style).addTo(map)
         .on("click", () => openDetail(r.spot.id))
         .bindTooltip("", { direction: "top", offset: [0, -13], className: "tip" });
-      markers[r.spot.id]._agHtml = html;
+      markers[r.spot.id]._agKey = key;
       markers[r.spot.id].setTooltipContent(`<b>${r.spot.name}</b>${r.spot.vantage ? `<br><small>☀ from ${r.spot.vantage.name}</small>` : ""}<br>${lb.t} · ${fmtTime(r.ev.tSet, r.tz)}${r.ev.bonus.bow.p >= BONUS_MIN ? `<br>🌈 ${r.ev.bonus.bow.name} ${r.ev.bonus.bow.p}%` : ""}${r.ev.bonus.dog.p >= BONUS_MIN ? `<br>◉ Sun dogs ${r.ev.bonus.dog.p}% — 22° either side of the sun, needs thin cirrus/cirrostratus with the sun under ~${RISE?"20":"20"}° up` : ""}${(!state.arch && window.AGX && AGX.tip(r.spot)) || ""}${r.ev.wx.items.map(w => `<br>${w.icon} ${w.name}${w.p ? " " + w.p + "%" : ""}`).join("")}${r.ev.tri.on ? `<br><b class="tt-tri">✦ TRIFECTA</b>` : ""}`);
-      if (markers[r.spot.id].setZIndexOffset) markers[r.spot.id].setZIndexOffset(r.ev.tri.on ? 1000 : hot ? 900 : ic.length ? 200 : 0);
     });
   }
 
